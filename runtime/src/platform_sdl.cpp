@@ -1362,10 +1362,111 @@ static void rebuild_manual_joypad_state_from_bindings(void) {
     if (input_action_is_pressed(GB_INPUT_ACTION_START)) g_manual_joypad_buttons &= (uint8_t)~0x08;
 }
 
+
+/* Gamepad de toque (Android): D-pad, A, B, Start e Select desenhados sobre o jogo.
+ * Coordenadas em pontos da tela do ImGui (DisplaySize); cada dedo guarda o que aperta. */
+#if defined(__ANDROID__)
+static bool g_touch_visible = true;
+#else
+static bool g_touch_visible = false;
+#endif
+static uint8_t g_touch_dpad = 0xFF;
+static uint8_t g_touch_buttons = 0xFF;
+struct TouchFinger { SDL_FingerID id; uint8_t dpad; uint8_t buttons; bool used; };
+static TouchFinger g_touch_fingers[10];
+
+struct TouchLayout { float u, dx, dy, dr, ax, ay, bx, by, br, sx, sy, tx, ty, pw, ph; };
+static TouchLayout touch_layout(float w, float h) {
+    TouchLayout l;
+    l.u = (w < h ? w : h) * 0.1f;
+    l.dr = l.u * 1.7f; l.dx = l.u * 2.3f; l.dy = h - l.u * 2.6f;
+    l.br = l.u * 0.85f;
+    l.ax = w - l.u * 1.3f; l.ay = h - l.u * 3.2f;
+    l.bx = w - l.u * 3.2f; l.by = h - l.u * 2.0f;
+    l.pw = l.u * 0.9f; l.ph = l.u * 0.32f;
+    l.sx = w * 0.5f - l.u * 1.2f; l.sy = h - l.u * 0.6f;  /* Select */
+    l.tx = w * 0.5f + l.u * 1.2f; l.ty = l.sy;           /* Start */
+    return l;
+}
+
+/* o que um toque no ponto (x, y) aperta; bits ativos em 1 (invertidos depois) */
+static void touch_hit(float x, float y, float w, float h, uint8_t* dpad, uint8_t* buttons) {
+    const TouchLayout l = touch_layout(w, h);
+    *dpad = 0; *buttons = 0;
+    const float ddx = x - l.dx, ddy = y - l.dy;
+    if (ddx * ddx + ddy * ddy <= (l.dr * 1.3f) * (l.dr * 1.3f)) {
+        const float dead = l.dr * 0.25f;
+        if (ddx > dead) *dpad |= 0x01;
+        if (ddx < -dead) *dpad |= 0x02;
+        if (ddy < -dead) *dpad |= 0x04;
+        if (ddy > dead) *dpad |= 0x08;
+        return;
+    }
+    const float hit = l.br * 1.25f;
+    if ((x - l.ax) * (x - l.ax) + (y - l.ay) * (y - l.ay) <= hit * hit) *buttons |= 0x01;
+    if ((x - l.bx) * (x - l.bx) + (y - l.by) * (y - l.by) <= hit * hit) *buttons |= 0x02;
+    if (SDL_fabsf(x - l.sx) <= l.pw && SDL_fabsf(y - l.sy) <= l.ph * 2.0f) *buttons |= 0x04;
+    if (SDL_fabsf(x - l.tx) <= l.pw && SDL_fabsf(y - l.ty) <= l.ph * 2.0f) *buttons |= 0x08;
+}
+
+/* aplica um evento de dedo; devolve true se o estado do toque mudou */
+static bool touch_apply_finger(const SDL_TouchFingerEvent* f, float w, float h) {
+    TouchFinger* slot = NULL;
+    for (TouchFinger& t : g_touch_fingers) if (t.used && t.id == f->fingerId) slot = &t;
+    if (f->type == SDL_FINGERUP) {
+        if (slot) slot->used = false;
+    } else {
+        if (!slot) for (TouchFinger& t : g_touch_fingers) if (!t.used) { slot = &t; break; }
+        if (!slot) return false;
+        slot->used = true; slot->id = f->fingerId;
+        touch_hit(f->x * w, f->y * h, w, h, &slot->dpad, &slot->buttons);
+    }
+    uint8_t dpad = 0, buttons = 0;
+    for (const TouchFinger& t : g_touch_fingers) if (t.used) { dpad |= t.dpad; buttons |= t.buttons; }
+    const uint8_t new_dpad = (uint8_t)~dpad, new_buttons = (uint8_t)~buttons;
+    const bool changed = new_dpad != g_touch_dpad || new_buttons != g_touch_buttons;
+    g_touch_dpad = new_dpad; g_touch_buttons = new_buttons;
+    return changed;
+}
+
+static void touch_draw(ImDrawList* dl, float w, float h) {
+    const TouchLayout l = touch_layout(w, h);
+    const ImU32 idle = IM_COL32(255, 255, 255, 70), held = IM_COL32(255, 255, 255, 170);
+    const ImU32 line = IM_COL32(255, 255, 255, 190);
+    const float arm = l.dr * 0.38f;
+    const struct { float x0, y0, x1, y1; uint8_t bit; } arms[] = {
+        { l.dx + arm, l.dy - arm, l.dx + l.dr, l.dy + arm, 0x01 },
+        { l.dx - l.dr, l.dy - arm, l.dx - arm, l.dy + arm, 0x02 },
+        { l.dx - arm, l.dy - l.dr, l.dx + arm, l.dy - arm, 0x04 },
+        { l.dx - arm, l.dy + arm, l.dx + arm, l.dy + l.dr, 0x08 },
+    };
+    dl->AddRectFilled(ImVec2(l.dx - arm, l.dy - arm), ImVec2(l.dx + arm, l.dy + arm), idle);
+    for (const auto& a : arms) {
+        dl->AddRectFilled(ImVec2(a.x0, a.y0), ImVec2(a.x1, a.y1), (g_touch_dpad & a.bit) ? idle : held, 6.0f);
+        dl->AddRect(ImVec2(a.x0, a.y0), ImVec2(a.x1, a.y1), line, 6.0f, 0, 2.0f);
+    }
+    const struct { float x, y; uint8_t bit; const char* label; } round[] = {
+        { l.ax, l.ay, 0x01, "A" }, { l.bx, l.by, 0x02, "B" } };
+    for (const auto& b : round) {
+        dl->AddCircleFilled(ImVec2(b.x, b.y), l.br, (g_touch_buttons & b.bit) ? idle : held, 32);
+        dl->AddCircle(ImVec2(b.x, b.y), l.br, line, 32, 2.0f);
+        const ImVec2 ts = ImGui::CalcTextSize(b.label);
+        dl->AddText(ImVec2(b.x - ts.x * 0.5f, b.y - ts.y * 0.5f), line, b.label);
+    }
+    const struct { float x, y; uint8_t bit; const char* label; } pills[] = {
+        { l.sx, l.sy, 0x04, "SELECT" }, { l.tx, l.ty, 0x08, "START" } };
+    for (const auto& b : pills) {
+        const ImVec2 p0(b.x - l.pw, b.y - l.ph), p1(b.x + l.pw, b.y + l.ph);
+        dl->AddRectFilled(p0, p1, (g_touch_buttons & b.bit) ? idle : held, l.ph);
+        const ImVec2 ts = ImGui::CalcTextSize(b.label);
+        dl->AddText(ImVec2(b.x - ts.x * 0.5f, b.y - ts.y * 0.5f), line, b.label);
+    }
+}
+
 static void update_effective_joypad_state(void) {
     rebuild_manual_joypad_state_from_bindings();
-    g_joypad_dpad = g_manual_joypad_dpad & g_script_joypad_dpad;
-    g_joypad_buttons = g_manual_joypad_buttons & g_script_joypad_buttons;
+    g_joypad_dpad = g_manual_joypad_dpad & g_script_joypad_dpad & g_touch_dpad;
+    g_joypad_buttons = g_manual_joypad_buttons & g_script_joypad_buttons & g_touch_buttons;
 }
 
 static void request_joypad_interrupt(GBContext* ctx) {
@@ -2240,6 +2341,9 @@ static void render_frame_internal(const uint32_t* framebuffer, bool count_guest_
     ImGui::NewFrame();
     ImGuiIO& imgui_io = ImGui::GetIO();
     imgui_io.FontGlobalScale = settings_ui_scale_for_size(imgui_io.DisplaySize);
+    if (g_touch_visible && !g_show_menu) {
+        touch_draw(ImGui::GetBackgroundDrawList(), imgui_io.DisplaySize.x, imgui_io.DisplaySize.y);
+    }
 
     if (g_show_menu) {
         const float ui_scale = imgui_io.FontGlobalScale;
@@ -3388,6 +3492,31 @@ static bool handle_runtime_event(const SDL_Event* event, GBContext* ctx) {
                 }
             }
             break;
+
+        case SDL_FINGERDOWN:
+        case SDL_FINGERMOTION:
+        case SDL_FINGERUP: {
+            /* só no Android: na web o hub já desenha o próprio gamepad de toque */
+            if (!g_touch_visible || g_show_menu || ImGui::GetCurrentContext() == NULL) break;
+            const ImVec2 size = ImGui::GetIO().DisplaySize;
+            uint8_t previous_dpad = g_joypad_dpad;
+            uint8_t previous_buttons = g_joypad_buttons;
+            if (!touch_apply_finger(&event->tfinger, size.x, size.y)) break;
+            update_effective_joypad_state();
+            update_runtime_action_state(ctx);
+            const bool port_captured = dispatch_captured_port_input(
+                ctx, previous_dpad, previous_buttons);
+            if (ctx && !port_captured &&
+                input_transition_creates_press(previous_dpad,
+                                              previous_buttons,
+                                              g_joypad_dpad,
+                                              g_joypad_buttons,
+                                              dpad_selected,
+                                              buttons_selected)) {
+                request_joypad_interrupt(ctx);
+            }
+            break;
+        }
 
         case SDL_CONTROLLERAXISMOTION: {
             uint8_t previous_dpad = g_joypad_dpad;
