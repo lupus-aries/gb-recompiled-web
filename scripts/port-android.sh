@@ -30,6 +30,12 @@ sed -i 's/^    compileSdk 34$/    compileSdk 34\n    ndkVersion "27.1.12297006"/
 sed -i 's/^        release {$/        release {\n            signingConfig signingConfigs.debug/' "$gradle_app"
 grep -q 'ndkVersion' "$gradle_app" && grep -q 'signingConfigs.debug' "$gradle_app" \
   || { echo "erro: não consegui ajustar o build.gradle gerado" >&2; exit 1; }
+# gira com o aparelho (retrato ou paisagem); o SDL2 só segue se a dica de orientações deixar
+manifest="$work/android/app/src/main/AndroidManifest.xml"
+sed -i 's/android:screenOrientation="landscape"/android:screenOrientation="fullUser"/' "$manifest"
+sed -i 's|<meta-data android:name="SDL_ENV.SDL_ANDROID_TRAP_BACK_BUTTON" android:value="1" />|&\n        <meta-data android:name="SDL_ENV.SDL_IOS_ORIENTATIONS" android:value="LandscapeLeft LandscapeRight Portrait" />|' "$manifest"
+grep -q fullUser "$manifest" && grep -q SDL_IOS_ORIENTATIONS "$manifest" \
+  || { echo "erro: não consegui liberar a rotação no AndroidManifest gerado" >&2; exit 1; }
 echo "sdk.dir=$ANDROID_HOME" > "$work/android/local.properties"
 
 echo "== [2/2] compilando o APK (arm64-v8a)"

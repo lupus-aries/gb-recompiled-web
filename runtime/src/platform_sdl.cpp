@@ -1366,10 +1366,12 @@ static void rebuild_manual_joypad_state_from_bindings(void) {
 /* Gamepad de toque (Android): D-pad, A, B, Start e Select desenhados sobre o jogo.
  * Coordenadas em pontos da tela do ImGui (DisplaySize); cada dedo guarda o que aperta. */
 #if defined(__ANDROID__)
-static bool g_touch_visible = true;
+static const bool g_touch_enabled = true;
 #else
-static bool g_touch_visible = false;
+static const bool g_touch_enabled = false;
 #endif
+/* desenho escondido enquanto um controle físico (USB/Bluetooth) é usado; volta no próximo toque */
+static bool g_touch_visible = g_touch_enabled;
 static uint8_t g_touch_dpad = 0xFF;
 static uint8_t g_touch_buttons = 0xFF;
 struct TouchFinger { SDL_FingerID id; uint8_t dpad; uint8_t buttons; bool used; };
@@ -3316,6 +3318,10 @@ bool gb_platform_init(int scale) {
         g_windowed_height,
         SDL_WINDOW_SHOWN |
         (g_fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_RESIZABLE)
+#if defined(__ANDROID__)
+        /* redimensionável: o SDL2 só libera girar (FULL_SENSOR) para janela redimensionável */
+        | SDL_WINDOW_RESIZABLE
+#endif
     );
     
     if (!g_window) {
@@ -3497,7 +3503,8 @@ static bool handle_runtime_event(const SDL_Event* event, GBContext* ctx) {
         case SDL_FINGERMOTION:
         case SDL_FINGERUP: {
             /* só no Android: na web o hub já desenha o próprio gamepad de toque */
-            if (!g_touch_visible || g_show_menu || ImGui::GetCurrentContext() == NULL) break;
+            if (!g_touch_enabled || g_show_menu || ImGui::GetCurrentContext() == NULL) break;
+            g_touch_visible = true;
             const ImVec2 size = ImGui::GetIO().DisplaySize;
             uint8_t previous_dpad = g_joypad_dpad;
             uint8_t previous_buttons = g_joypad_buttons;
@@ -3519,6 +3526,7 @@ static bool handle_runtime_event(const SDL_Event* event, GBContext* ctx) {
         }
 
         case SDL_CONTROLLERAXISMOTION: {
+            if (event->type != SDL_CONTROLLERAXISMOTION || SDL_abs(event->caxis.value) > 12000) g_touch_visible = false;
             uint8_t previous_dpad = g_joypad_dpad;
             uint8_t previous_buttons = g_joypad_buttons;
 
@@ -3544,6 +3552,7 @@ static bool handle_runtime_event(const SDL_Event* event, GBContext* ctx) {
 
         case SDL_CONTROLLERBUTTONDOWN:
         case SDL_CONTROLLERBUTTONUP: {
+            if (event->type != SDL_CONTROLLERAXISMOTION || SDL_abs(event->caxis.value) > 12000) g_touch_visible = false;
             const bool pressed = (event->type == SDL_CONTROLLERBUTTONDOWN);
             uint8_t previous_dpad = g_joypad_dpad;
             uint8_t previous_buttons = g_joypad_buttons;
