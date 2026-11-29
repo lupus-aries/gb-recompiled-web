@@ -816,7 +816,13 @@ static std::string make_android_strings_xml(const std::string& app_name) {
     std::ostringstream ss;
     ss << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
     ss << "<resources>\n";
-    ss << "    <string name=\"app_name\">" << escape_xml_string(app_name) << "</string>\n";
+    // aapt2 também exige \' e \" dentro de <string>, mesmo já escapados como entidade XML
+    std::string android_name;
+    for (char ch : app_name) {
+        if (ch == '\\' || ch == '\'' || ch == '"' || ch == '@' || ch == '?') android_name += '\\';
+        android_name += ch;
+    }
+    ss << "    <string name=\"app_name\">" << escape_xml_string(android_name) << "</string>\n";
     ss << "</resources>\n";
     return ss.str();
 }
@@ -892,6 +898,12 @@ static std::string make_android_jni_src_cmake(const fs::path& output_dir,
     ss << "endif()\n\n";
     ss << "add_library(gbrt STATIC\n";
     ss << "    ${GBRT_DIR}/src/gbrt.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_data_mod.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_hash.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_host_configuration.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_port.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_presentation.c\n";
+    ss << "    ${GBRT_DIR}/src/gbrt_semantic.c\n";
     ss << "    ${GBRT_DIR}/src/differential.c\n";
     ss << "    ${GBRT_DIR}/src/ppu.c\n";
     ss << "    ${GBRT_DIR}/src/audio.c\n";
